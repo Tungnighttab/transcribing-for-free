@@ -317,30 +317,36 @@
         if ("processLocally" in recognition &&
             typeof SpeechRecognition.available === "function" &&
             typeof SpeechRecognition.install === "function") {
-          recognition.processLocally = true;
-          let availability = await SpeechRecognition.available({
-            langs: [language.value],
-            quality: "dictation",
-            processLocally: true
-          });
-
-          if (availability === "downloadable" || availability === "downloading") {
-            setStatus("Preparing the offline speech model… this may take a moment.");
-            const installed = await SpeechRecognition.install({
-              langs: [language.value],
-              quality: "dictation"
-            });
-            if (!installed) throw new Error("The offline speech model could not be installed.");
+          let availability = "unavailable";
+          let setupError = "";
+          try {
             availability = await SpeechRecognition.available({
               langs: [language.value],
               quality: "dictation",
               processLocally: true
             });
+
+            if (availability === "downloadable" || availability === "downloading") {
+              setStatus("Preparing the offline speech model… this may take a moment.");
+              const installed = await SpeechRecognition.install({
+                langs: [language.value],
+                quality: "dictation"
+              });
+              if (!installed) throw new Error("The offline speech model could not be installed.");
+              availability = await SpeechRecognition.available({
+                langs: [language.value],
+                quality: "dictation",
+                processLocally: true
+              });
+            }
+          } catch (error) {
+            setupError = error.message;
           }
 
-          if (availability !== "available") {
-            recognition.processLocally = false;
-            setStatus("Offline recognition is unavailable for this language; using the browser’s online speech service.");
+          recognition.processLocally = availability === "available";
+          if (!recognition.processLocally) {
+            const reason = setupError ? ` (${setupError})` : "";
+            setStatus(`Offline recognition is unavailable${reason}; trying the browser’s online speech service.`);
           }
         }
 
