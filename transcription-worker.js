@@ -59,8 +59,8 @@ function loadModel(locale, requestId) {
       language: config.code,
       modelArch: config.arch,
       options,
-      onProgress: (fraction, file) => {
-        const progress = fraction > 0 ? ` (${Math.round(fraction * 100)}%)` : "";
+      onProgress: (loaded, total, file) => {
+        const progress = total ? ` (${Math.round(loaded / total * 100)}%)` : "";
         sendStatus(`Downloading ${file}${progress}`);
       }
     });
