@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7fb">
+  <title>Transcribe â€” Speech to text</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #20243a;
+      background: #f6f7fb;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      min-width: 320px;
+      min-height: 100vh;
+      margin: 0;
+      padding: 48px 20px;
+      background:
+        radial-gradient(ellipse at 12% 0%, rgba(114, 94, 245, .10), transparent 34rem),
+        #f6f7fb;
+    }
+
+    button, select { font: inherit; }
+
+    .app {
+      width: min(100%, 840px);
+      margin: 0 auto;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 34px;
+      color: #34304f;
+      font-weight: 750;
+      letter-spacing: -.03em;
+    }
+
+    .brand-mark {
+      display: grid;
+      width: 38px;
+      height: 38px;
+      place-items: center;
+      border-radius: 12px;
+      color: white;
+      background: #6b5ce7;
+      box-shadow: 0 6px 16px rgba(107, 92, 231, .24);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(2rem, 5vw, 2.8rem);
+      letter-spacing: -.055em;
+      line-height: 1.12;
+    }
+
+    .intro {
+      margin: 12px 0 28px;
+      color: #74778a;
+      font-size: 1.02rem;
+      line-height: 1.6;
+    }
+
+    .panel {
+      overflow: hidden;
+      border: 1px solid #e8e9f0;
+      border-radius: 20px;
+      background: rgba(255, 255, 255, .94);
+      box-shadow: 0 18px 55px rgba(37, 39, 68, .08);
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      padding: 18px 20px;
+      border-bottom: 1px solid #eeeff4;
+    }
+
+    .record-button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-height: 44px;
+      padding: 0 17px;
+      border: 0;
+      border-radius: 12px;
+      color: white;
+      background: #6b5ce7;
+      box-shadow: 0 5px 12px rgba(107, 92, 231, .20);
+      cursor: pointer;
+      font-weight: 700;
+      transition: background .18s ease, transform .18s ease;
+    }
+
+    .record-button:hover { background: #5949d4; transform: translateY(-1px); }
+    .record-button:disabled { cursor: not-allowed; opacity: .58; transform: none; }
+    .record-button.recording { background: #d84f61; box-shadow: 0 5px 12px rgba(216, 79, 97, .18); }
+
+    .mic {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .recording .mic { animation: pulse 1.25s infinite; }
+
+    @keyframes pulse {
+      50% { box-shadow: 0 0 0 5px rgba(255, 255, 255, .22); }
+    }
+
+    .language-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-left: auto;
+      color: #76798b;
+      font-size: .86rem;
+    }
+
+    select {
+      max-width: 190px;
+      padding: 9px 30px 9px 10px;
+      border: 1px solid #e4e5ed;
+      border-radius: 9px;
+      color: #37394c;
+      background: white;
+      cursor: pointer;
+    }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 42px;
+      padding: 0 22px;
+      color: #797c8d;
+      font-size: .85rem;
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #a7a9b5;
+    }
+
+    .status-row.active { color: #bb4052; }
+    .status-row.active .status-dot { background: #d84f61; }
+    .status-row.error { color: #b83e50; }
+
+    textarea {
+      display: block;
+      width: 100%;
+      min-height: 330px;
+      padding: 18px 22px 24px;
+      resize: vertical;
+      border: 0;
+      outline: 0;
+      color: #303348;
+      background: transparent;
+      font: 1.03rem/1.8 ui-sans-serif, system-ui, sans-serif;
+    }
+
+    textarea::placeholder { color: #adb0bd; }
+
+    .footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      padding: 14px 20px;
+      border-top: 1px solid #eeeff4;
+      background: #fcfcfe;
+    }
+
+    .word-count {
+      margin-right: auto;
+      color: #898b9b;
+      font-size: .84rem;
+    }
+
+    .text-button {
+      padding: 8px 11px;
+      border: 0;
+      border-radius: 8px;
+      color: #66697c;
+      background: transparent;
+      cursor: pointer;
+      font-size: .88rem;
+      font-weight: 600;
+    }
+
+    .text-button:hover { color: #5142ca; background: #f1efff; }
+
+    .note {
+      margin: 17px 4px 0;
+      color: #898b9b;
+      font-size: .82rem;
+      line-height: 1.55;
+    }
+
+    @media (max-width: 540px) {
+      body { padding: 30px 14px; }
+      .toolbar { padding: 15px; }
+      .language-wrap { width: 100%; margin-left: 0; }
+      select { flex: 1; max-width: none; }
+      textarea { min-height: 280px; padding: 14px 17px 20px; }
+      .status-row { padding: 0 17px; }
+      .footer { padding: 12px 14px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">âœ³</span> ClearType</div>
+    <h1>Speech, meet text.</h1>
+    <p class="intro">Transcribe your thoughts in real time. Press the microphone and start speaking.</p>
+
+    <section class="panel" aria-label="Transcription workspace">
+      <div class="toolbar">
+        <button class="record-button" id="recordButton" type="button">
+          <span class="mic" aria-hidden="true"></span>
+          <span id="buttonLabel">Start transcribing</span>
+        </button>
+        <label class="language-wrap" for="language">
+          Language
+          <select id="language">
+            <option value="en-US">English (US)</option>
+            <option value="en-GB">English (UK)</option>
+            <option value="es-ES">Spanish</option>
+            <option value="fr-FR">French</option>
+            <option value="de-DE">German</option>
+            <option value="it-IT">Italian</option>
+            <option value="ja-JP">Japanese</option>
+            <option value="ko-KR">Korean</option>
+            <option value="pt-BR">Portuguese (Brazil)</option>
+            <option value="zh-CN">Chinese (Mandarin)</option>
+          </select>
+        </label>
+      </div>
+      <div class="status-row" id="status" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="statusText">Ready when you are</span>
+      </div>
+      <textarea id="transcript" aria-label="Transcript" placeholder="Your transcript will appear here. You can also type or edit text in this area." spellcheck="true"></textarea>
+      <div class="footer">
+        <span class="word-count" id="wordCount">0 words</span>
+        <button class="text-button" id="clearButton" type="button">Clear</button>
+        <button class="text-button" id="copyButton" type="button">Copy text</button>
+        <button class="text-button" id="downloadButton" type="button">Download .txt</button>
+      </div>
+    </section>
+    <p class="note">Transcription uses your browserâ€™s speech recognition. For microphone access, open this page in a supported browser such as Chrome or Edge over HTTPS or localhost.</p>
+  </main>
+
+  <script>
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const recordButton = document.getElementById("recordButton");
+    const buttonLabel = document.getElementById("buttonLabel");
+    const status = document.getElementById("status");
+    const statusText = document.getElementById("statusText");
+    const transcript = document.getElementById("transcript");
+    const language = document.getElementById("language");
+    const wordCount = document.getElementById("wordCount");
+    let recognition;
+    let listening = false;
+    let finalText = "";
+    let recognitionError = "";
+
+    function updateWordCount() {
+      const count = transcript.value.trim().split(/\s+/).filter(Boolean).length;
+      wordCount.textContent = `${count} ${count === 1 ? "word" : "words"}`;
+    }
+
+    function setStatus(message, state = "") {
+      statusText.textContent = message;
+      status.className = `status-row ${state}`.trim();
+    }
+
+    function setListening(value) {
+      listening = value;
+      recordButton.classList.toggle("recording", value);
+      buttonLabel.textContent = value ? "Stop transcribing" : "Start transcribing";
+      setStatus(value ? "Listeningâ€¦ speak clearly into your microphone" : "Ready when you are", value ? "active" : "");
+    }
+
+    function startRecognition() {
+      if (!SpeechRecognition) {
+        setStatus("Speech recognition is not supported in this browser. Try Chrome or Edge.", "error");
+        return;
+      }
+
+      recognition = new SpeechRecognition();
+      recognition.lang = language.value;
+      recognition.continuous = true;
+      recognition.interimResults = true;
+
+      recognition.onstart = () => {
+        recognitionError = "";
+        setListening(true);
+      };
+      recognition.onresult = (event) => {
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const text = event.results[i][0].transcript;
+          if (event.results[i].isFinal) {
+            finalText += `${text} `;
+          } else {
+            interim += text;
+          }
+        }
+        transcript.value = `${finalText}${interim}`;
+        updateWordCount();
+      };
+      recognition.onerror = (event) => {
+        const messages = {
+          "not-allowed": "Microphone access was denied. Allow microphone access and try again.",
+          "no-speech": "No speech detected. Try speaking a little louder.",
+          "audio-capture": "No microphone was found. Connect a microphone and try again.",
+          "network": "Speech recognition needs a network connection in this browser."
+        };
+        recognitionError = messages[event.error] || `Transcription error: ${event.error}.`;
+        setStatus(recognitionError, "error");
+      };
+      recognition.onend = () => {
+        setListening(false);
+        if (recognitionError) setStatus(recognitionError, "error");
+        finalText = transcript.value;
+      };
+
+      try {
+        recognition.start();
+      } catch (error) {
+        setStatus(`Could not start transcription: ${error.message}`, "error");
+      }
+    }
+
+    recordButton.addEventListener("click", () => {
+      if (listening && recognition) {
+        recognition.stop();
+      } else {
+        finalText = transcript.value;
+        startRecognition();
+      }
+    });
+
+    transcript.addEventListener("input", () => {
+      finalText = transcript.value;
+      updateWordCount();
+    });
+
+    document.getElementById("clearButton").addEventListener("click", () => {
+      if (listening && recognition) recognition.stop();
+      transcript.value = "";
+      finalText = "";
+      updateWordCount();
+      setStatus("Transcript cleared");
+    });
+
+    document.getElementById("copyButton").addEventListener("click", async () => {
+      if (!transcript.value.trim()) {
+        setStatus("There is no transcript to copy");
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(transcript.value);
+        setStatus("Transcript copied to clipboard");
+      } catch (error) {
+        setStatus("Could not access the clipboard. Select and copy the text manually.", "error");
+      }
+    });
+
+    document.getElementById("downloadButton").addEventListener("click", () => {
+      if (!transcript.value.trim()) {
+        setStatus("There is no transcript to download");
+        return;
+      }
+      const file = new Blob([transcript.value], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "transcript.txt";
+      link.click();
+      URL.revokeObjectURL(url);
+      setStatus("Transcript downloaded");
+    });
+
+    language.addEventListener("change", () => {
+      if (listening && recognition) {
+        recognition.stop();
+        setStatus("Language changed. Press the microphone to continue.");
+      }
+    });
+
+    if (!SpeechRecognition) {
+      recordButton.disabled = true;
+      setStatus("Speech recognition is not supported in this browser. Try Chrome or Edge.", "error");
+    }
+    updateWordCount();
+  </script>
+</body>
+</html>
