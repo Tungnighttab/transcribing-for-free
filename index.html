@@ -324,7 +324,7 @@
         <button class="text-button" id="downloadButton" type="button">Download .txt</button>
       </div>
     </section>
-    <p class="note">The first transcription downloads the larger Whisper Base model from Hugging Face. It may take longer to run, but can recognize uncommon words more accurately. Audio is processed in this browser and is not sent to a transcription server.</p>
+    <p class="note">The first use downloads Whisper Base and a speaker-detection model from Hugging Face. Audio is processed in this browser and is not sent to a transcription server. Speaker labels are estimates; overlapping voices may be mixed or missed rather than separated.</p>
   </main>
 
   <script type="module">
@@ -339,7 +339,6 @@
     const volumeFill = document.getElementById("volumeFill");
     const volumeReadout = document.getElementById("volumeReadout");
     const meterLabelText = document.getElementById("meterLabelText");
-    const whisperModel = "onnx-community/whisper-base";
     const whisperLanguages = {
       "en-US": "english",
       "en-GB": "english",
@@ -352,18 +351,19 @@
       "pt-BR": "portuguese",
       "zh-CN": "chinese"
     };
-    let recorder;
     let mediaStream;
-    let recordedChunks = [];
     let recording = false;
     let starting = false;
     let transcribing = false;
-    let pipelineFactory;
-    let transcriberPromise;
+    let transcriptionWorker;
     let meterContext;
     let meterSource;
     let meterAnalyser;
+    let audioProcessor;
+    let monitorGain;
     let meterFrame;
+    let resamplePosition = 0;
+    const TARGET_SAMPLE_RATE = 16000;
 
     function updateWordCount() {
       const count = transcript.value.trim().split(/\s+/).filter(Boolean).length;
@@ -373,6 +373,66 @@
     function setStatus(message, state = "") {
       statusText.textContent = message;
       status.className = `status-row ${state}`.trim();
+    }
+
+    function resampleInput(input, sourceRate) {
+      if (sourceRate === TARGET_SAMPLE_RATE) return new Float32Array(input);
+      const ratio = sourceRate / TARGET_SAMPLE_RATE;
+      const output = [];
+      let position = resamplePosition;
+      while (position < input.length) {
+        const before = Math.floor(position);
+        const after = Math.min(before + 1, input.length - 1);
+        const fraction = position - before;
+        output.push(input[before] * (1 - fraction) + input[after] * fraction);
+        position += ratio;
+      }
+      resamplePosition = position - input.length;
+      return Float32Array.from(output);
+    }
+
+    function handleWorkerMessage(event) {
+      const data = event.data;
+      if (data.type === "status") {
+        setStatus(data.message, "loading");
+      } else if (data.type === "ready") {
+        setStatus(recording ? "Listening… live transcript updates as speech is processed." : "Models ready");
+      } else if (data.type === "transcript") {
+        const text = data.segments
+          .map((segment) => `${segment.speaker}: ${segment.text}`)
+          .join("\n");
+        if (text) {
+          transcript.value = transcript.value.trim()
+            ? `${transcript.value.trim()}\n${text}`
+            : text;
+          updateWordCount();
+          setStatus(recording ? "Listening… live transcript updated." : "Transcribing final audio…", recording ? "active" : "");
+        }
+      } else if (data.type === "stopped") {
+        transcribing = false;
+        updateControls();
+        setStatus("Live transcription complete");
+      } else if (data.type === "error") {
+        transcribing = false;
+        updateControls();
+        setStatus(data.message, "error");
+      }
+    }
+
+    function getTranscriptionWorker() {
+      if (transcriptionWorker) return transcriptionWorker;
+      transcriptionWorker = new Worker(
+        new URL("./transcription-worker.js", import.meta.url),
+        { type: "module" }
+      );
+      transcriptionWorker.addEventListener("message", handleWorkerMessage);
+      transcriptionWorker.addEventListener("error", (event) => {
+        transcribing = false;
+        updateControls();
+        setStatus(`Transcription worker failed: ${event.message}`, "error");
+      });
+      transcriptionWorker.postMessage({ type: "load" });
+      return transcriptionWorker;
     }
 
     function renderVolume(level) {
@@ -385,13 +445,36 @@
 
     async function startVolumeMeter(stream) {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContextClass) throw new Error("Audio level monitoring is not supported.");
+      if (!AudioContextClass) throw new Error("Live audio processing is not supported in this browser.");
 
-      meterContext = new AudioContextClass();
+      try {
+        meterContext = new AudioContextClass({
+          sampleRate: TARGET_SAMPLE_RATE,
+          latencyHint: "interactive"
+        });
+      } catch {
+        meterContext = new AudioContextClass({ latencyHint: "interactive" });
+      }
       meterAnalyser = meterContext.createAnalyser();
       meterAnalyser.fftSize = 512;
       meterSource = meterContext.createMediaStreamSource(stream);
       meterSource.connect(meterAnalyser);
+      audioProcessor = meterContext.createScriptProcessor(4096, 1, 1);
+      monitorGain = meterContext.createGain();
+      monitorGain.gain.value = 0;
+      audioProcessor.onaudioprocess = (event) => {
+        if (!recording || !transcriptionWorker) return;
+        const samples = resampleInput(
+          event.inputBuffer.getChannelData(0),
+          meterContext.sampleRate
+        );
+        if (samples.length > 0) {
+          transcriptionWorker.postMessage({ type: "audio", data: samples }, [samples.buffer]);
+        }
+      };
+      meterSource.connect(audioProcessor);
+      audioProcessor.connect(monitorGain);
+      monitorGain.connect(meterContext.destination);
       await meterContext.resume();
 
       const samples = new Uint8Array(meterAnalyser.fftSize);
@@ -421,6 +504,13 @@
       meterFrame = null;
       if (meterSource) meterSource.disconnect();
       meterSource = null;
+      if (audioProcessor) {
+        audioProcessor.onaudioprocess = null;
+        audioProcessor.disconnect();
+      }
+      audioProcessor = null;
+      if (monitorGain) monitorGain.disconnect();
+      monitorGain = null;
       meterAnalyser = null;
       if (meterContext && meterContext.state !== "closed") {
         const context = meterContext;
@@ -436,128 +526,15 @@
 
     function updateControls() {
       recordButton.classList.toggle("recording", recording);
-      buttonLabel.textContent = recording ? "Stop and transcribe" : "Start recording";
+      buttonLabel.textContent = recording ? "Stop recording" : "Start recording";
       recordButton.disabled = starting || transcribing;
       language.disabled = starting || recording || transcribing;
     }
 
-    async function loadTranscriber() {
-      if (!pipelineFactory) {
-        setStatus("Loading the transcription engine…");
-        const transformers = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1");
-        pipelineFactory = transformers.pipeline;
-      }
-
-      const progressCallback = (progress) => {
-        if (progress.status === "progress" && Number.isFinite(progress.progress)) {
-          setStatus(`Downloading Whisper model… ${Math.round(progress.progress)}%`);
-        }
-      };
-
-      if (navigator.gpu) {
-        try {
-          setStatus("Loading Whisper for GPU…");
-          return await pipelineFactory(
-            "automatic-speech-recognition",
-            whisperModel,
-            { device: "webgpu", progress_callback: progressCallback }
-          );
-        } catch (error) {
-          setStatus("GPU acceleration is unavailable; switching to CPU…");
-        }
-      }
-
-      setStatus("Loading Whisper for CPU…");
-      return pipelineFactory(
-        "automatic-speech-recognition",
-        whisperModel,
-        { device: "wasm", progress_callback: progressCallback }
-      );
-    }
-
-    async function getTranscriber() {
-      if (!transcriberPromise) {
-        transcriberPromise = loadTranscriber();
-      }
-      try {
-        return await transcriberPromise;
-      } catch (error) {
-        transcriberPromise = null;
-        throw error;
-      }
-    }
-
-    async function decodeRecording(blob) {
-      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContextClass) throw new Error("This browser cannot decode recorded audio.");
-
-      const context = new AudioContextClass();
-      try {
-        const buffer = await context.decodeAudioData(await blob.arrayBuffer());
-        const channels = Array.from(
-          { length: buffer.numberOfChannels },
-          (_, index) => buffer.getChannelData(index)
-        );
-        const mono = new Float32Array(buffer.length);
-        for (const channel of channels) {
-          for (let i = 0; i < buffer.length; i += 1) {
-            mono[i] += channel[i] / channels.length;
-          }
-        }
-
-        const targetRate = 16000;
-        const targetLength = Math.ceil(mono.length * targetRate / buffer.sampleRate);
-        const resampled = new Float32Array(targetLength);
-        for (let i = 0; i < targetLength; i += 1) {
-          const position = i * buffer.sampleRate / targetRate;
-          const before = Math.floor(position);
-          const after = Math.min(before + 1, mono.length - 1);
-          const fraction = position - before;
-          resampled[i] = mono[before] * (1 - fraction) + mono[after] * fraction;
-        }
-        return resampled;
-      } finally {
-        await context.close();
-      }
-    }
-
-    async function transcribeRecording(blob) {
-      transcribing = true;
-      updateControls();
-      try {
-        setStatus("Preparing audio…");
-        const audio = await decodeRecording(blob);
-        const transcriber = await getTranscriber();
-        setStatus("Transcribing locally… this may take a little while.");
-        const result = await transcriber(audio, {
-          sampling_rate: 16000,
-          language: whisperLanguages[language.value],
-          task: "transcribe",
-          chunk_length_s: 30,
-          stride_length_s: 5
-        });
-        const text = result.text.trim();
-        if (!text) {
-          setStatus("No speech was recognized. Try speaking more clearly.", "error");
-          return;
-        }
-        transcript.value = transcript.value.trim()
-          ? `${transcript.value.trim()}\n${text}`
-          : text;
-        updateWordCount();
-        setStatus("Transcription complete");
-      } catch (error) {
-        setStatus(`Transcription failed: ${error.message}`, "error");
-      } finally {
-        transcribing = false;
-        updateControls();
-      }
-    }
-
     async function startRecording() {
       if (starting || recording || transcribing) return;
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
-        setStatus("This browser does not support microphone recording.", "error");
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setStatus("This browser does not support microphone access.", "error");
         return;
       }
 
@@ -565,53 +542,21 @@
       updateControls();
       try {
         mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        recordedChunks = [];
-        const mimeType = ["audio/webm;codecs=opus", "audio/mp4"]
-          .find((type) => MediaRecorder.isTypeSupported(type));
-        recorder = mimeType
-          ? new MediaRecorder(mediaStream, { mimeType })
-          : new MediaRecorder(mediaStream);
-        recorder.addEventListener("dataavailable", (event) => {
-          if (event.data.size > 0) recordedChunks.push(event.data);
+        getTranscriptionWorker().postMessage({
+          type: "start",
+          data: { language: whisperLanguages[language.value] }
         });
-        recorder.addEventListener("error", (event) => {
-          setStatus(`Recording failed: ${event.error?.message || "unknown recorder error"}`, "error");
-          stopVolumeMeter();
-          mediaStream.getTracks().forEach((track) => track.stop());
-          mediaStream = null;
-          recording = false;
-          transcribing = false;
-          starting = false;
-          updateControls();
-        });
-        recorder.addEventListener("stop", () => {
-          const blob = new Blob(recordedChunks, { type: recorder.mimeType });
-          stopVolumeMeter();
-          if (mediaStream) mediaStream.getTracks().forEach((track) => track.stop());
-          mediaStream = null;
-          if (blob.size === 0) {
-            setStatus("No audio was recorded. Check your microphone and try again.", "error");
-            transcribing = false;
-            updateControls();
-            return;
-          }
-          transcribeRecording(blob);
-        });
-        recorder.start();
+        resamplePosition = 0;
         recording = true;
-        setStatus("Recording… press “Stop and transcribe” when finished.", "active");
-        try {
-          await startVolumeMeter(mediaStream);
-        } catch (error) {
-          stopVolumeMeter();
-          meterLabelText.textContent = "Mic level unavailable";
-          volumeMeter.setAttribute("aria-valuetext", `Unavailable: ${error.message}`);
-        }
+        setStatus("Recording… live transcript updates as speech is processed.", "active");
+        await startVolumeMeter(mediaStream);
       } catch (error) {
         stopVolumeMeter();
         if (mediaStream) mediaStream.getTracks().forEach((track) => track.stop());
         mediaStream = null;
-        setStatus(`Could not access the microphone: ${error.message}`, "error");
+        recording = false;
+        if (transcriptionWorker) transcriptionWorker.postMessage({ type: "stop" });
+        setStatus(`Could not start live transcription: ${error.message}`, "error");
       } finally {
         starting = false;
         updateControls();
@@ -619,13 +564,15 @@
     }
 
     function stopRecording() {
-      if (!recording || !recorder) return;
+      if (!recording) return;
       recording = false;
       transcribing = true;
-      setStatus("Finishing recording…");
+      setStatus("Finishing the current speech segment…");
       updateControls();
       stopVolumeMeter();
-      recorder.stop();
+      if (mediaStream) mediaStream.getTracks().forEach((track) => track.stop());
+      mediaStream = null;
+      if (transcriptionWorker) transcriptionWorker.postMessage({ type: "stop" });
     }
 
     recordButton.addEventListener("click", () => {
