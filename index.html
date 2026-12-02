@@ -226,13 +226,13 @@
   <main class="app">
     <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span> ClearType</div>
     <h1>Speech, meet text.</h1>
-    <p class="intro">Transcribe your thoughts in real time. Press the microphone and start speaking.</p>
+    <p class="intro">Record your voice, then transcribe it privately in your browser with Whisper.</p>
 
     <section class="panel" aria-label="Transcription workspace">
       <div class="toolbar">
         <button class="record-button" id="recordButton" type="button">
           <span class="mic" aria-hidden="true"></span>
-          <span id="buttonLabel">Start transcribing</span>
+          <span id="buttonLabel">Start recording</span>
         </button>
         <label class="language-wrap" for="language">
           Language
@@ -252,7 +252,7 @@
       </div>
       <div class="status-row" id="status" role="status" aria-live="polite">
         <span class="status-dot" aria-hidden="true"></span>
-        <span id="statusText">Ready when you are</span>
+        <span id="statusText">Ready to record</span>
       </div>
       <textarea id="transcript" aria-label="Transcript" placeholder="Your transcript will appear here. You can also type or edit text in this area." spellcheck="true"></textarea>
       <div class="footer">
@@ -262,11 +262,10 @@
         <button class="text-button" id="downloadButton" type="button">Download .txt</button>
       </div>
     </section>
-    <p class="note">On supported versions of Chrome or Edge, transcription uses an on-device language model (downloaded the first time you use a language). Other browsers may use their online speech service. Microphone access requires HTTPS or localhost.</p>
+    <p class="note">The first transcription downloads the Whisper model from Hugging Face. Audio is processed in this browser and is not sent to a transcription server. Microphone access requires HTTPS or localhost.</p>
   </main>
 
-  <script>
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  <script type="module">
     const recordButton = document.getElementById("recordButton");
     const buttonLabel = document.getElementById("buttonLabel");
     const status = document.getElementById("status");
@@ -274,11 +273,26 @@
     const transcript = document.getElementById("transcript");
     const language = document.getElementById("language");
     const wordCount = document.getElementById("wordCount");
-    let recognition;
-    let listening = false;
+    const whisperLanguages = {
+      "en-US": "english",
+      "en-GB": "english",
+      "es-ES": "spanish",
+      "fr-FR": "french",
+      "de-DE": "german",
+      "it-IT": "italian",
+      "ja-JP": "japanese",
+      "ko-KR": "korean",
+      "pt-BR": "portuguese",
+      "zh-CN": "chinese"
+    };
+    let recorder;
+    let mediaStream;
+    let recordedChunks = [];
+    let recording = false;
     let starting = false;
-    let finalText = "";
-    let recognitionError = "";
+    let transcribing = false;
+    let pipelineFactory;
+    let transcriberPromise;
 
     function updateWordCount() {
       const count = transcript.value.trim().split(/\s+/).filter(Boolean).length;
@@ -290,129 +304,198 @@
       status.className = `status-row ${state}`.trim();
     }
 
-    function setListening(value) {
-      listening = value;
-      recordButton.classList.toggle("recording", value);
-      buttonLabel.textContent = value ? "Stop transcribing" : "Start transcribing";
-      setStatus(value ? "Listening… speak clearly into your microphone" : "Ready when you are", value ? "active" : "");
+    function updateControls() {
+      recordButton.classList.toggle("recording", recording);
+      buttonLabel.textContent = recording ? "Stop and transcribe" : "Start recording";
+      recordButton.disabled = starting || transcribing;
+      language.disabled = starting || recording || transcribing;
     }
 
-    async function startRecognition() {
-      if (!SpeechRecognition) {
-        setStatus("Speech recognition is not supported in this browser. Try Chrome or Edge.", "error");
-        return;
+    async function loadTranscriber() {
+      if (!pipelineFactory) {
+        setStatus("Loading the transcription engine…");
+        const transformers = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1");
+        pipelineFactory = transformers.pipeline;
       }
 
-      if (starting) return;
-      starting = true;
-      recordButton.disabled = true;
-      language.disabled = true;
+      const progressCallback = (progress) => {
+        if (progress.status === "progress" && Number.isFinite(progress.progress)) {
+          setStatus(`Downloading Whisper model… ${Math.round(progress.progress)}%`);
+        }
+      };
 
+      if (navigator.gpu) {
+        try {
+          setStatus("Loading Whisper for GPU…");
+          return await pipelineFactory(
+            "automatic-speech-recognition",
+            "onnx-community/whisper-tiny",
+            { device: "webgpu", progress_callback: progressCallback }
+          );
+        } catch (error) {
+          setStatus("GPU acceleration is unavailable; switching to CPU…");
+        }
+      }
+
+      setStatus("Loading Whisper for CPU…");
+      return pipelineFactory(
+        "automatic-speech-recognition",
+        "onnx-community/whisper-tiny",
+        { device: "wasm", progress_callback: progressCallback }
+      );
+    }
+
+    async function getTranscriber() {
+      if (!transcriberPromise) {
+        transcriberPromise = loadTranscriber();
+      }
       try {
-        recognition = new SpeechRecognition();
-        recognition.lang = language.value;
-        recognition.continuous = true;
-        recognition.interimResults = true;
+        return await transcriberPromise;
+      } catch (error) {
+        transcriberPromise = null;
+        throw error;
+      }
+    }
 
-        if ("processLocally" in recognition &&
-            typeof SpeechRecognition.available === "function" &&
-            typeof SpeechRecognition.install === "function") {
-          let availability = "unavailable";
-          let setupError = "";
-          try {
-            availability = await SpeechRecognition.available({
-              langs: [language.value],
-              quality: "dictation",
-              processLocally: true
-            });
+    async function decodeRecording(blob) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) throw new Error("This browser cannot decode recorded audio.");
 
-            if (availability === "downloadable" || availability === "downloading") {
-              setStatus("Preparing the offline speech model… this may take a moment.");
-              const installed = await SpeechRecognition.install({
-                langs: [language.value],
-                quality: "dictation"
-              });
-              if (!installed) throw new Error("The offline speech model could not be installed.");
-              availability = await SpeechRecognition.available({
-                langs: [language.value],
-                quality: "dictation",
-                processLocally: true
-              });
-            }
-          } catch (error) {
-            setupError = error.message;
-          }
-
-          recognition.processLocally = availability === "available";
-          if (!recognition.processLocally) {
-            const reason = setupError ? ` (${setupError})` : "";
-            setStatus(`Offline recognition is unavailable${reason}; trying the browser’s online speech service.`);
+      const context = new AudioContextClass();
+      try {
+        const buffer = await context.decodeAudioData(await blob.arrayBuffer());
+        const channels = Array.from(
+          { length: buffer.numberOfChannels },
+          (_, index) => buffer.getChannelData(index)
+        );
+        const mono = new Float32Array(buffer.length);
+        for (const channel of channels) {
+          for (let i = 0; i < buffer.length; i += 1) {
+            mono[i] += channel[i] / channels.length;
           }
         }
 
-        recognition.onstart = () => {
-          recognitionError = "";
-          setListening(true);
-        };
-        recognition.onresult = (event) => {
-          let interim = "";
-          for (let i = event.resultIndex; i < event.results.length; i += 1) {
-            const text = event.results[i][0].transcript;
-            if (event.results[i].isFinal) {
-              finalText += `${text} `;
-            } else {
-              interim += text;
-            }
-          }
-          transcript.value = `${finalText}${interim}`;
-          updateWordCount();
-        };
-        recognition.onerror = (event) => {
-          const messages = {
-            "not-allowed": "Microphone access was denied. Allow microphone access and try again.",
-            "no-speech": "No speech detected. Try speaking a little louder.",
-            "audio-capture": "No microphone was found. Connect a microphone and try again.",
-            "network": "The browser’s online speech service could not connect. Check your connection, or use Chrome or Edge 139+ for on-device transcription."
-          };
-          recognitionError = messages[event.error] || `Transcription error: ${event.error}.`;
-          setStatus(recognitionError, "error");
-        };
-        recognition.onend = () => {
-          setListening(false);
-          if (recognitionError) setStatus(recognitionError, "error");
-          finalText = transcript.value;
-        };
-
-        recognition.start();
-      } catch (error) {
-        recognitionError = `Could not start transcription: ${error.message}`;
-        setStatus(recognitionError, "error");
+        const targetRate = 16000;
+        const targetLength = Math.ceil(mono.length * targetRate / buffer.sampleRate);
+        const resampled = new Float32Array(targetLength);
+        for (let i = 0; i < targetLength; i += 1) {
+          const position = i * buffer.sampleRate / targetRate;
+          const before = Math.floor(position);
+          const after = Math.min(before + 1, mono.length - 1);
+          const fraction = position - before;
+          resampled[i] = mono[before] * (1 - fraction) + mono[after] * fraction;
+        }
+        return resampled;
       } finally {
-        starting = false;
-        recordButton.disabled = false;
-        language.disabled = false;
+        await context.close();
       }
     }
 
-    recordButton.addEventListener("click", () => {
-      if (starting) return;
-      if (listening && recognition) {
-        recognition.stop();
-      } else {
-        finalText = transcript.value;
-        startRecognition();
+    async function transcribeRecording(blob) {
+      transcribing = true;
+      updateControls();
+      try {
+        setStatus("Preparing audio…");
+        const audio = await decodeRecording(blob);
+        const transcriber = await getTranscriber();
+        setStatus("Transcribing locally… this may take a little while.");
+        const result = await transcriber(audio, {
+          sampling_rate: 16000,
+          language: whisperLanguages[language.value],
+          task: "transcribe",
+          chunk_length_s: 30,
+          stride_length_s: 5
+        });
+        const text = result.text.trim();
+        if (!text) {
+          setStatus("No speech was recognized. Try speaking more clearly.", "error");
+          return;
+        }
+        transcript.value = transcript.value.trim()
+          ? `${transcript.value.trim()}\n${text}`
+          : text;
+        updateWordCount();
+        setStatus("Transcription complete");
+      } catch (error) {
+        setStatus(`Transcription failed: ${error.message}`, "error");
+      } finally {
+        transcribing = false;
+        updateControls();
       }
+    }
+
+    async function startRecording() {
+      if (starting || recording || transcribing) return;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+        setStatus("This browser does not support microphone recording.", "error");
+        return;
+      }
+
+      starting = true;
+      updateControls();
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        recordedChunks = [];
+        const mimeType = ["audio/webm;codecs=opus", "audio/mp4"]
+          .find((type) => MediaRecorder.isTypeSupported(type));
+        recorder = mimeType
+          ? new MediaRecorder(mediaStream, { mimeType })
+          : new MediaRecorder(mediaStream);
+        recorder.addEventListener("dataavailable", (event) => {
+          if (event.data.size > 0) recordedChunks.push(event.data);
+        });
+        recorder.addEventListener("error", (event) => {
+          setStatus(`Recording failed: ${event.error?.message || "unknown recorder error"}`, "error");
+          mediaStream.getTracks().forEach((track) => track.stop());
+          mediaStream = null;
+          recording = false;
+          transcribing = false;
+          starting = false;
+          updateControls();
+        });
+        recorder.addEventListener("stop", () => {
+          const blob = new Blob(recordedChunks, { type: recorder.mimeType });
+          if (mediaStream) mediaStream.getTracks().forEach((track) => track.stop());
+          mediaStream = null;
+          if (blob.size === 0) {
+            setStatus("No audio was recorded. Check your microphone and try again.", "error");
+            transcribing = false;
+            updateControls();
+            return;
+          }
+          transcribeRecording(blob);
+        });
+        recorder.start();
+        recording = true;
+        setStatus("Recording… press “Stop and transcribe” when finished.", "active");
+      } catch (error) {
+        if (mediaStream) mediaStream.getTracks().forEach((track) => track.stop());
+        mediaStream = null;
+        setStatus(`Could not access the microphone: ${error.message}`, "error");
+      } finally {
+        starting = false;
+        updateControls();
+      }
+    }
+
+    function stopRecording() {
+      if (!recording || !recorder) return;
+      recording = false;
+      transcribing = true;
+      setStatus("Finishing recording…");
+      updateControls();
+      recorder.stop();
+    }
+
+    recordButton.addEventListener("click", () => {
+      if (recording) stopRecording();
+      else startRecording();
     });
 
-    transcript.addEventListener("input", () => {
-      finalText = transcript.value;
-      updateWordCount();
-    });
+    transcript.addEventListener("input", updateWordCount);
 
     document.getElementById("clearButton").addEventListener("click", () => {
-      if (listening && recognition) recognition.stop();
       transcript.value = "";
-      finalText = "";
       updateWordCount();
       setStatus("Transcript cleared");
     });
@@ -445,17 +528,7 @@
       setStatus("Transcript downloaded");
     });
 
-    language.addEventListener("change", () => {
-      if (listening && recognition) {
-        recognition.stop();
-        setStatus("Language changed. Press the microphone to continue.");
-      }
-    });
-
-    if (!SpeechRecognition) {
-      recordButton.disabled = true;
-      setStatus("Speech recognition is not supported in this browser. Try Chrome or Edge.", "error");
-    }
+    updateControls();
     updateWordCount();
   </script>
 </body>
