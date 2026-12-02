@@ -13,6 +13,7 @@ let transcriber;
 let stream;
 let whisperTranscriber;
 let whisperLoading;
+let lastWhisperProgressKey = "";
 let loadQueue = Promise.resolve();
 let loadedLanguage;
 let latestLoadRequestId;
@@ -122,6 +123,7 @@ async function loadWhisper() {
     whisperLoading = (async () => {
       sendStatus("Loading the on-device Whisper Small model for final correction…");
       const { pipeline } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1");
+      lastWhisperProgressKey = "";
       whisperTranscriber = await pipeline(
         "automatic-speech-recognition",
         "onnx-community/whisper-small",
@@ -130,7 +132,14 @@ async function loadWhisper() {
           dtype: "q8",
           progress_callback: (progress) => {
             if (progress?.status === "progress" && Number.isFinite(progress.progress)) {
-              sendStatus(`Downloading Whisper Small for final correction (${Math.round(progress.progress)}%)…`);
+              const file = typeof progress.file === "string"
+                ? progress.file.split("/").pop()
+                : "model files";
+              const percent = Math.round(progress.progress);
+              const progressKey = `${file}:${percent}`;
+              if (progressKey === lastWhisperProgressKey) return;
+              lastWhisperProgressKey = progressKey;
+              sendStatus(`Downloading Whisper Small ${file} (${percent}%)…`);
             }
           }
         }
