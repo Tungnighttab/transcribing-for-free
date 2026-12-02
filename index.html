@@ -262,7 +262,7 @@
         <button class="text-button" id="downloadButton" type="button">Download .txt</button>
       </div>
     </section>
-    <p class="note">Transcription uses your browserâ€™s speech recognition. For microphone access, open this page in a supported browser such as Chrome or Edge over HTTPS or localhost.</p>
+    <p class="note">On supported versions of Chrome or Edge, transcription uses an on-device language model (downloaded the first time you use a language). Other browsers may use their online speech service. Microphone access requires HTTPS or localhost.</p>
   </main>
 
   <script>
@@ -276,6 +276,7 @@
     const wordCount = document.getElementById("wordCount");
     let recognition;
     let listening = false;
+    let starting = false;
     let finalText = "";
     let recognitionError = "";
 
@@ -296,58 +297,99 @@
       setStatus(value ? "Listeningâ€¦ speak clearly into your microphone" : "Ready when you are", value ? "active" : "");
     }
 
-    function startRecognition() {
+    async function startRecognition() {
       if (!SpeechRecognition) {
         setStatus("Speech recognition is not supported in this browser. Try Chrome or Edge.", "error");
         return;
       }
 
-      recognition = new SpeechRecognition();
-      recognition.lang = language.value;
-      recognition.continuous = true;
-      recognition.interimResults = true;
-
-      recognition.onstart = () => {
-        recognitionError = "";
-        setListening(true);
-      };
-      recognition.onresult = (event) => {
-        let interim = "";
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          const text = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            finalText += `${text} `;
-          } else {
-            interim += text;
-          }
-        }
-        transcript.value = `${finalText}${interim}`;
-        updateWordCount();
-      };
-      recognition.onerror = (event) => {
-        const messages = {
-          "not-allowed": "Microphone access was denied. Allow microphone access and try again.",
-          "no-speech": "No speech detected. Try speaking a little louder.",
-          "audio-capture": "No microphone was found. Connect a microphone and try again.",
-          "network": "Speech recognition needs a network connection in this browser."
-        };
-        recognitionError = messages[event.error] || `Transcription error: ${event.error}.`;
-        setStatus(recognitionError, "error");
-      };
-      recognition.onend = () => {
-        setListening(false);
-        if (recognitionError) setStatus(recognitionError, "error");
-        finalText = transcript.value;
-      };
+      if (starting) return;
+      starting = true;
+      recordButton.disabled = true;
+      language.disabled = true;
 
       try {
+        recognition = new SpeechRecognition();
+        recognition.lang = language.value;
+        recognition.continuous = true;
+        recognition.interimResults = true;
+
+        if ("processLocally" in recognition &&
+            typeof SpeechRecognition.available === "function" &&
+            typeof SpeechRecognition.install === "function") {
+          recognition.processLocally = true;
+          let availability = await SpeechRecognition.available({
+            langs: [language.value],
+            quality: "dictation",
+            processLocally: true
+          });
+
+          if (availability === "downloadable" || availability === "downloading") {
+            setStatus("Preparing the offline speech modelâ€¦ this may take a moment.");
+            const installed = await SpeechRecognition.install({
+              langs: [language.value],
+              quality: "dictation"
+            });
+            if (!installed) throw new Error("The offline speech model could not be installed.");
+            availability = await SpeechRecognition.available({
+              langs: [language.value],
+              quality: "dictation",
+              processLocally: true
+            });
+          }
+
+          if (availability !== "available") {
+            recognition.processLocally = false;
+            setStatus("Offline recognition is unavailable for this language; using the browserâ€™s online speech service.");
+          }
+        }
+
+        recognition.onstart = () => {
+          recognitionError = "";
+          setListening(true);
+        };
+        recognition.onresult = (event) => {
+          let interim = "";
+          for (let i = event.resultIndex; i < event.results.length; i += 1) {
+            const text = event.results[i][0].transcript;
+            if (event.results[i].isFinal) {
+              finalText += `${text} `;
+            } else {
+              interim += text;
+            }
+          }
+          transcript.value = `${finalText}${interim}`;
+          updateWordCount();
+        };
+        recognition.onerror = (event) => {
+          const messages = {
+            "not-allowed": "Microphone access was denied. Allow microphone access and try again.",
+            "no-speech": "No speech detected. Try speaking a little louder.",
+            "audio-capture": "No microphone was found. Connect a microphone and try again.",
+            "network": "The browserâ€™s online speech service could not connect. Check your connection, or use Chrome or Edge 139+ for on-device transcription."
+          };
+          recognitionError = messages[event.error] || `Transcription error: ${event.error}.`;
+          setStatus(recognitionError, "error");
+        };
+        recognition.onend = () => {
+          setListening(false);
+          if (recognitionError) setStatus(recognitionError, "error");
+          finalText = transcript.value;
+        };
+
         recognition.start();
       } catch (error) {
-        setStatus(`Could not start transcription: ${error.message}`, "error");
+        recognitionError = `Could not start transcription: ${error.message}`;
+        setStatus(recognitionError, "error");
+      } finally {
+        starting = false;
+        recordButton.disabled = false;
+        language.disabled = false;
       }
     }
 
     recordButton.addEventListener("click", () => {
+      if (starting) return;
       if (listening && recognition) {
         recognition.stop();
       } else {
