@@ -324,7 +324,7 @@
         <button class="text-button" id="downloadButton" type="button">Download .txt</button>
       </div>
     </section>
-    <p class="note">The first transcription downloads the Whisper model from Hugging Face. Audio is processed in this browser and is not sent to a transcription server. Microphone access requires HTTPS or localhost.</p>
+    <p class="note">The first transcription downloads the larger Whisper Base model from Hugging Face. It may take longer to run, but can recognize uncommon words more accurately. Audio is processed in this browser and is not sent to a transcription server.</p>
   </main>
 
   <script type="module">
@@ -339,6 +339,7 @@
     const volumeFill = document.getElementById("volumeFill");
     const volumeReadout = document.getElementById("volumeReadout");
     const meterLabelText = document.getElementById("meterLabelText");
+    const whisperModel = "onnx-community/whisper-base";
     const whisperLanguages = {
       "en-US": "english",
       "en-GB": "english",
@@ -458,7 +459,7 @@
           setStatus("Loading Whisper for GPU…");
           return await pipelineFactory(
             "automatic-speech-recognition",
-            "onnx-community/whisper-tiny",
+            whisperModel,
             { device: "webgpu", progress_callback: progressCallback }
           );
         } catch (error) {
@@ -469,7 +470,7 @@
       setStatus("Loading Whisper for CPU…");
       return pipelineFactory(
         "automatic-speech-recognition",
-        "onnx-community/whisper-tiny",
+        whisperModel,
         { device: "wasm", progress_callback: progressCallback }
       );
     }
