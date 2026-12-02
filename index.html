@@ -272,7 +272,7 @@
   <main class="app">
     <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span> ClearType</div>
     <h1>Speech, meet text.</h1>
-    <p class="intro">Speak and see your transcript update every few seconds, privately in your browser.</p>
+    <p class="intro">Speak and see partial text as you talk, privately in your browser.</p>
 
     <section class="panel" aria-label="Transcription workspace">
       <div class="toolbar">
@@ -397,11 +397,13 @@
       const data = event.data;
       if (data.type === "status") {
         setStatus(data.message, "loading");
+      } else if (data.type === "processing") {
+        setStatus(data.message, recording ? "active" : "");
       } else if (data.type === "ready") {
         modelsReady = true;
         modelLoadFailed = false;
         updateControls();
-        setStatus(recording ? "Listening… transcript updates every few seconds." : "Models ready—start recording.");
+        setStatus(recording ? "Listening… partial transcript updates as you speak." : "Models ready—start recording.");
       } else if (data.type === "transcript") {
         const text = data.segments
           .map((segment) => `${segment.speaker}: ${segment.text}`)
@@ -565,7 +567,7 @@
         });
         resamplePosition = 0;
         recording = true;
-        setStatus("Recording… the live transcript updates every few seconds.", "active");
+        setStatus("Recording… partial text appears while you speak.", "active");
         await startVolumeMeter(mediaStream);
       } catch (error) {
         stopVolumeMeter();
