@@ -272,7 +272,7 @@
   <main class="app">
     <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span> ClearType</div>
     <h1>Speech, meet text.</h1>
-    <p class="intro">Record your voice, then transcribe it privately in your browser with Whisper.</p>
+    <p class="intro">Speak and see your transcript update every few seconds, privately in your browser.</p>
 
     <section class="panel" aria-label="Transcription workspace">
       <div class="toolbar">
@@ -396,7 +396,7 @@
       if (data.type === "status") {
         setStatus(data.message, "loading");
       } else if (data.type === "ready") {
-        setStatus(recording ? "Listening… live transcript updates as speech is processed." : "Models ready");
+        setStatus(recording ? "Listening… transcript updates every few seconds." : "Models ready");
       } else if (data.type === "transcript") {
         const text = data.segments
           .map((segment) => `${segment.speaker}: ${segment.text}`)
@@ -548,7 +548,7 @@
         });
         resamplePosition = 0;
         recording = true;
-        setStatus("Recording… live transcript updates as speech is processed.", "active");
+        setStatus("Recording… the live transcript updates every few seconds.", "active");
         await startVolumeMeter(mediaStream);
       } catch (error) {
         stopVolumeMeter();
