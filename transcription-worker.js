@@ -180,7 +180,7 @@ async function refineTranscript() {
     const result = await whisper(audio, {
       language: config.whisperLanguage,
       task: "transcribe",
-      return_timestamps: "word",
+      return_timestamps: true,
       chunk_length_s: 30,
       stride_length_s: 5
     });

@@ -425,7 +425,10 @@
       updateWordCount();
     }
 
-    function getSpeakerAtTime(time) {
+    function getSpeakerForInterval(start, end) {
+      if (!Number.isFinite(start) && !Number.isFinite(end)) return undefined;
+      const intervalStart = Number.isFinite(start) ? start : end;
+      const intervalEnd = Number.isFinite(end) ? end : intervalStart;
       const speakerIndexes = new Set(
         [...sessionLines.values()]
           .flatMap((line) => line.speakerSpans)
@@ -433,8 +436,8 @@
             Number.isFinite(span.startTime)
             && Number.isFinite(span.duration)
             && span.duration > 0
-            && time >= span.startTime
-            && time < span.startTime + span.duration
+            && span.startTime < intervalEnd
+            && span.startTime + span.duration > intervalStart
           ))
           .map((span) => span.speakerIndex)
       );
@@ -460,8 +463,7 @@
       const groups = [];
       for (const chunk of chunks) {
         const [start, end] = chunk.timestamp;
-        const time = Number.isFinite(start) && Number.isFinite(end) ? (start + end) / 2 : NaN;
-        const speakerIndex = Number.isFinite(time) ? getSpeakerAtTime(time) : undefined;
+        const speakerIndex = getSpeakerForInterval(start, end);
         const previous = groups[groups.length - 1];
         if (previous && previous.speakerIndex === speakerIndex) {
           previous.text += chunk.text;
@@ -551,7 +553,7 @@
     function getTranscriptionWorker() {
       if (transcriptionWorker) return transcriptionWorker;
       transcriptionWorker = new Worker(
-        new URL("./transcription-worker.js?v=whisper-correction-1", import.meta.url),
+        new URL("./transcription-worker.js?v=whisper-correction-2", import.meta.url),
         { type: "module" }
       );
       transcriptionWorker.addEventListener("message", handleWorkerMessage);
