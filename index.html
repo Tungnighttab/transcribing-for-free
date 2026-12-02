@@ -324,7 +324,7 @@
         <button class="text-button" id="downloadButton" type="button">Download .txt</button>
       </div>
     </section>
-    <p class="note">The first use downloads an on-device streaming model and speaker-detection data from Moonshine. Live transcription requires a browser that supports service workers and cross-origin isolation; the page may reload once to enable it. Audio is processed in this browser and is not sent to a transcription server. Live streaming is available for English, Spanish, German, Japanese, and Mandarin. Speaker labels are estimates and do not separate overlapping voices.</p>
+    <p class="note">The first use downloads an on-device streaming model and speaker-detection data from Moonshine. After you stop, an on-device Whisper Small model makes a final correction; its first download can take a while. Audio is processed in this browser and is not sent to a transcription server. Live streaming is available for English, Spanish, German, Japanese, and Mandarin. Speaker labels are estimates and do not separate overlapping voices.</p>
   </main>
 
   <script type="module">
@@ -358,6 +358,11 @@
     let resamplePosition = 0;
     let sessionBaseText = "";
     let sessionLines = new Map();
+    let sessionFinalText = null;
+    let correctionFailed = false;
+    let correctionSkipped = false;
+    let correctionErrorMessage = "";
+    let ignoreSessionUpdates = false;
     const TARGET_SAMPLE_RATE = 16000;
 
     function updateWordCount() {
@@ -408,14 +413,69 @@
     }
 
     function renderSessionTranscript() {
-      const sessionText = [...sessionLines.values()]
-        .sort((left, right) => left.startTime - right.startTime)
-        .map(formatLine)
-        .filter(Boolean)
-        .join("\n");
+      const sessionText = sessionFinalText === null
+        ? [...sessionLines.values()]
+          .sort((left, right) => left.startTime - right.startTime)
+          .map(formatLine)
+          .filter(Boolean)
+          .join("\n")
+        : sessionFinalText;
       const prefix = sessionBaseText ? `${sessionBaseText}\n` : "";
       transcript.value = `${prefix}${sessionText}`;
       updateWordCount();
+    }
+
+    function getSpeakerAtTime(time) {
+      const speakerIndexes = new Set(
+        [...sessionLines.values()]
+          .flatMap((line) => line.speakerSpans)
+          .filter((span) => (
+            Number.isFinite(span.startTime)
+            && Number.isFinite(span.duration)
+            && span.duration > 0
+            && time >= span.startTime
+            && time < span.startTime + span.duration
+          ))
+          .map((span) => span.speakerIndex)
+      );
+      return speakerIndexes.size === 1 ? [...speakerIndexes][0] : undefined;
+    }
+
+    function formatCorrectedTranscript(result) {
+      const text = result.text.trim();
+      const chunks = (result.chunks || []).filter((chunk) => (
+        typeof chunk.text === "string" && Array.isArray(chunk.timestamp)
+      ));
+      if (!chunks.length) {
+        const speakerIndexes = new Set(
+          [...sessionLines.values()]
+            .flatMap((line) => line.speakerSpans)
+            .map((span) => span.speakerIndex)
+        );
+        return speakerIndexes.size === 1
+          ? `Speaker ${[...speakerIndexes][0] + 1}: ${text}`
+          : text;
+      }
+
+      const groups = [];
+      for (const chunk of chunks) {
+        const [start, end] = chunk.timestamp;
+        const time = Number.isFinite(start) && Number.isFinite(end) ? (start + end) / 2 : NaN;
+        const speakerIndex = Number.isFinite(time) ? getSpeakerAtTime(time) : undefined;
+        const previous = groups[groups.length - 1];
+        if (previous && previous.speakerIndex === speakerIndex) {
+          previous.text += chunk.text;
+        } else {
+          groups.push({ speakerIndex, text: chunk.text });
+        }
+      }
+      if (!groups.some((group) => group.speakerIndex !== undefined)) return text;
+      return groups.map((group) => {
+        const segment = group.text.trim();
+        return group.speakerIndex === undefined
+          ? segment
+          : `Speaker ${group.speakerIndex + 1}: ${segment}`;
+      }).filter(Boolean).join("\n");
     }
 
     function resampleInput(input, sourceRate) {
@@ -446,13 +506,33 @@
         updateControls();
         if (modelsReady) setStatus("Streaming model ready—start recording.");
       } else if (data.type === "line") {
+        if (ignoreSessionUpdates) return;
         sessionLines.set(data.line.id, data.line);
         renderSessionTranscript();
         setStatus(recording ? "Listening… live transcript updates as you speak." : "Finishing the last speech segment…", recording ? "active" : "");
+      } else if (data.type === "final-transcript") {
+        if (ignoreSessionUpdates) return;
+        sessionFinalText = formatCorrectedTranscript(data);
+        renderSessionTranscript();
+      } else if (data.type === "refinement-error") {
+        correctionFailed = true;
+        correctionErrorMessage = data.message;
+        setStatus(correctionErrorMessage, "error");
+      } else if (data.type === "refinement-skipped") {
+        correctionSkipped = true;
+        setStatus(data.message);
       } else if (data.type === "stopped") {
         transcribing = false;
         updateControls();
-        setStatus("Live transcription complete.");
+        if (ignoreSessionUpdates) {
+          setStatus("Transcript cleared.");
+        } else if (correctionSkipped) {
+          setStatus("No audio captured; the live transcript was kept.");
+        } else if (correctionFailed) {
+          setStatus(correctionErrorMessage, "error");
+        } else {
+          setStatus("Final transcript correction complete.");
+        }
       } else if (data.type === "error") {
         if (data.requestId !== undefined && data.requestId !== modelRequestId) return;
         if (!modelsReady) modelLoadFailed = true;
@@ -471,7 +551,7 @@
     function getTranscriptionWorker() {
       if (transcriptionWorker) return transcriptionWorker;
       transcriptionWorker = new Worker(
-        new URL("./transcription-worker.js?v=4bb5da6", import.meta.url),
+        new URL("./transcription-worker.js?v=whisper-correction-1", import.meta.url),
         { type: "module" }
       );
       transcriptionWorker.addEventListener("message", handleWorkerMessage);
@@ -582,7 +662,9 @@
       recordButton.classList.toggle("recording", recording);
       buttonLabel.textContent = recording
         ? "Stop recording"
-        : modelLoadFailed
+        : transcribing
+          ? "Correcting transcript…"
+          : modelLoadFailed
           ? "Streaming model failed to load"
           : modelsReady
             ? "Start recording"
@@ -630,6 +712,11 @@
         mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         sessionBaseText = transcript.value.trimEnd();
         sessionLines = new Map();
+        sessionFinalText = null;
+        correctionFailed = false;
+        correctionSkipped = false;
+        correctionErrorMessage = "";
+        ignoreSessionUpdates = false;
         getTranscriptionWorker().postMessage({ type: "start" });
         resamplePosition = 0;
         recording = true;
@@ -671,6 +758,8 @@
     document.getElementById("clearButton").addEventListener("click", () => {
       sessionBaseText = "";
       sessionLines.clear();
+      sessionFinalText = "";
+      ignoreSessionUpdates = true;
       transcript.value = "";
       updateWordCount();
       setStatus("Transcript cleared");
