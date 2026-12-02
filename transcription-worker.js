@@ -5,8 +5,8 @@ import {
 } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1";
 
 const SAMPLE_RATE = 16000;
-const WINDOW_SAMPLES = 3 * SAMPLE_RATE;
-const OVERLAP_SAMPLES = SAMPLE_RATE;
+const WINDOW_SAMPLES = SAMPLE_RATE * 1.5;
+const OVERLAP_SAMPLES = SAMPLE_RATE / 2;
 const MIN_FINAL_SAMPLES = SAMPLE_RATE / 2;
 const ASR_MODEL = "onnx-community/whisper-base_timestamped";
 const SPEAKER_MODEL = "onnx-community/pyannote-segmentation-3.0";
@@ -201,9 +201,14 @@ async function processAvailable() {
     ? sampleCount
     : WINDOW_SAMPLES - OVERLAP_SAMPLES;
   const startSeconds = offsetSamples / SAMPLE_RATE;
-  const boundarySeconds = startSeconds + consumeCount / SAMPLE_RATE;
+  const consumeBoundarySeconds = startSeconds + consumeCount / SAMPLE_RATE;
+  const firstWindow = emittedThrough === 0;
+  const boundarySeconds = firstWindow
+    ? startSeconds + sampleCount / SAMPLE_RATE
+    : consumeBoundarySeconds;
   const finalChunk = stopping && sampleCount < WINDOW_SAMPLES;
 
+  self.postMessage({ type: "processing", message: "Transcribing live audio…" });
   try {
     const inputs = await models.processor(audio);
     const [transcription, diarization] = await Promise.all([
