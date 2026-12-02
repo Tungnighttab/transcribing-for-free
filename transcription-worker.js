@@ -5,8 +5,8 @@ import {
 } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1";
 
 const SAMPLE_RATE = 16000;
-const WINDOW_SAMPLES = 10 * SAMPLE_RATE;
-const OVERLAP_SAMPLES = 2 * SAMPLE_RATE;
+const WINDOW_SAMPLES = 3 * SAMPLE_RATE;
+const OVERLAP_SAMPLES = SAMPLE_RATE;
 const MIN_FINAL_SAMPLES = SAMPLE_RATE / 2;
 const ASR_MODEL = "onnx-community/whisper-base_timestamped";
 const SPEAKER_MODEL = "onnx-community/pyannote-segmentation-3.0";
