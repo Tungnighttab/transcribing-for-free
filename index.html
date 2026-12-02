@@ -324,7 +324,7 @@
         <button class="text-button" id="downloadButton" type="button">Download .txt</button>
       </div>
     </section>
-    <p class="note">The first use downloads Whisper Base and a speaker-detection model from Hugging Face. Audio is processed in this browser and is not sent to a transcription server. Speaker labels are estimates; overlapping voices may be mixed or missed rather than separated.</p>
+    <p class="note">The first use downloads Whisper Base and a speaker-detection model from Hugging Face. Wait until the models finish loading before recording. Audio is processed in this browser and is not sent to a transcription server. Speaker labels are estimates; overlapping voices may be mixed or missed rather than separated.</p>
   </main>
 
   <script type="module">
@@ -356,6 +356,8 @@
     let starting = false;
     let transcribing = false;
     let transcriptionWorker;
+    let modelsReady = false;
+    let modelLoadFailed = false;
     let meterContext;
     let meterSource;
     let meterAnalyser;
@@ -396,7 +398,10 @@
       if (data.type === "status") {
         setStatus(data.message, "loading");
       } else if (data.type === "ready") {
-        setStatus(recording ? "Listening… transcript updates every few seconds." : "Models ready");
+        modelsReady = true;
+        modelLoadFailed = false;
+        updateControls();
+        setStatus(recording ? "Listening… transcript updates every few seconds." : "Models ready—start recording.");
       } else if (data.type === "transcript") {
         const text = data.segments
           .map((segment) => `${segment.speaker}: ${segment.text}`)
@@ -413,6 +418,7 @@
         updateControls();
         setStatus("Live transcription complete");
       } else if (data.type === "error") {
+        if (!modelsReady) modelLoadFailed = true;
         transcribing = false;
         updateControls();
         setStatus(data.message, "error");
@@ -427,6 +433,7 @@
       );
       transcriptionWorker.addEventListener("message", handleWorkerMessage);
       transcriptionWorker.addEventListener("error", (event) => {
+        if (!modelsReady) modelLoadFailed = true;
         transcribing = false;
         updateControls();
         setStatus(`Transcription worker failed: ${event.message}`, "error");
@@ -526,13 +533,23 @@
 
     function updateControls() {
       recordButton.classList.toggle("recording", recording);
-      buttonLabel.textContent = recording ? "Stop recording" : "Start recording";
-      recordButton.disabled = starting || transcribing;
+      buttonLabel.textContent = recording
+        ? "Stop recording"
+        : modelLoadFailed
+          ? "Models failed to load"
+          : modelsReady
+            ? "Start recording"
+            : "Loading models…";
+      recordButton.disabled = starting || transcribing || (!recording && !modelsReady);
       language.disabled = starting || recording || transcribing;
     }
 
     async function startRecording() {
       if (starting || recording || transcribing) return;
+      if (!modelsReady) {
+        setStatus("Wait for the local transcription models to finish loading.", "loading");
+        return;
+      }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         setStatus("This browser does not support microphone access.", "error");
         return;
@@ -618,6 +635,14 @@
 
     updateControls();
     updateWordCount();
+    setStatus("Loading local transcription models before recording…", "loading");
+    try {
+      getTranscriptionWorker();
+    } catch (error) {
+      modelLoadFailed = true;
+      updateControls();
+      setStatus(`Could not load transcription models: ${error.message}`, "error");
+    }
   </script>
 </body>
 </html>
