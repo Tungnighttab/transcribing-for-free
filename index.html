@@ -471,7 +471,7 @@
     function getTranscriptionWorker() {
       if (transcriptionWorker) return transcriptionWorker;
       transcriptionWorker = new Worker(
-        new URL("./transcription-worker.js", import.meta.url),
+        new URL("./transcription-worker.js?v=4bb5da6", import.meta.url),
         { type: "module" }
       );
       transcriptionWorker.addEventListener("message", handleWorkerMessage);
