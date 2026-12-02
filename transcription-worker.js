@@ -1,273 +1,139 @@
-import {
-  pipeline,
-  AutoProcessor,
-  AutoModelForAudioFrameClassification
-} from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1";
+import { ModelArch, Transcriber } from "https://cdn.jsdelivr.net/npm/@moonshine-ai/moonshine-wasm@0.1.6/dist/index.js";
 
-const SAMPLE_RATE = 16000;
-const WINDOW_SAMPLES = SAMPLE_RATE * 1.5;
-const OVERLAP_SAMPLES = SAMPLE_RATE / 2;
-const MIN_FINAL_SAMPLES = SAMPLE_RATE / 2;
-const ASR_MODEL = "onnx-community/whisper-base_timestamped";
-const SPEAKER_MODEL = "onnx-community/pyannote-segmentation-3.0";
+const LANGUAGES = {
+  "en-US": { code: "en", arch: ModelArch.MediumStreaming },
+  "en-GB": { code: "en", arch: ModelArch.MediumStreaming },
+  "es-ES": { code: "es", arch: ModelArch.SmallStreaming },
+  "de-DE": { code: "de", arch: ModelArch.SmallStreaming },
+  "ja-JP": { code: "ja", arch: ModelArch.SmallStreaming, maxTokensPerSecond: "13" },
+  "zh-CN": { code: "zh", arch: ModelArch.TinyStreaming, maxTokensPerSecond: "13" }
+};
 
-let models;
-let loading;
+let transcriber;
+let stream;
+let loadQueue = Promise.resolve();
+let loadedLanguage;
+let latestLoadRequestId;
 let started = false;
-let stopping = false;
-let processing = false;
-let language = "english";
-let audioBlocks = [];
-let bufferedSamples = 0;
-let offsetSamples = 0;
-let emittedThrough = 0;
-let speakerNames = new Map();
-let nextSpeakerNumber = 1;
 
 function sendStatus(message) {
   self.postMessage({ type: "status", message });
 }
 
-function reportDownload() {
-  sendStatus("Downloading Whisper and speaker-detection model files…");
+function sendLine(line) {
+  self.postMessage({
+    type: "line",
+    line: {
+      id: line.id,
+      text: line.text,
+      startTime: line.startTime,
+      isComplete: line.isComplete,
+      speakerSpans: line.speakerSpans.map((span) => ({
+        speakerIndex: span.speakerIndex,
+        startChar: span.startChar,
+        endChar: span.endChar
+      }))
+    }
+  });
 }
 
-async function supportsWebGPU() {
-  if (!navigator.gpu) return false;
-  try {
-    return Boolean(await navigator.gpu.requestAdapter());
-  } catch {
-    return false;
-  }
-}
-
-async function loadModels() {
-  if (loading) return loading;
-  loading = (async () => {
-    sendStatus("Loading transcription and speaker models…");
-    const progress_callback = reportDownload;
-    const device = await supportsWebGPU() ? "webgpu" : "wasm";
-    let transcriber;
-
-    if (device === "webgpu") {
-      try {
-        transcriber = await pipeline("automatic-speech-recognition", ASR_MODEL, {
-          device,
-          dtype: { encoder_model: "fp32", decoder_model_merged: "q4" },
-          progress_callback
-        });
-      } catch {
-        sendStatus("GPU acceleration is unavailable; loading Whisper on CPU…");
+function loadModel(locale, requestId) {
+  const config = LANGUAGES[locale];
+  const operation = loadQueue.then(async () => {
+    if (!config) throw new Error("Live transcription is not available for this language.");
+    if (loadedLanguage === locale && transcriber) {
+      self.postMessage({ type: "ready", language: locale, requestId });
+      return;
+    }
+    if (transcriber) {
+      transcriber.close();
+      transcriber = undefined;
+      loadedLanguage = undefined;
+    }
+    sendStatus("Loading the on-device streaming model and speaker detection…");
+    const options = { identify_speakers: "true" };
+    if (config.maxTokensPerSecond) {
+      options.max_tokens_per_second = config.maxTokensPerSecond;
+    }
+    transcriber = await Transcriber.load({
+      language: config.code,
+      modelArch: config.arch,
+      options,
+      onProgress: (fraction, file) => {
+        const progress = fraction > 0 ? ` (${Math.round(fraction * 100)}%)` : "";
+        sendStatus(`Downloading ${file}${progress}`);
       }
-    }
-
-    if (!transcriber) {
-      transcriber = await pipeline("automatic-speech-recognition", ASR_MODEL, {
-        device: "wasm",
-        dtype: "q8",
-        progress_callback
-      });
-    }
-
-    sendStatus("Loading speaker detection…");
-    const processor = await AutoProcessor.from_pretrained(SPEAKER_MODEL, {
-      progress_callback
     });
-    const speakerModel = await AutoModelForAudioFrameClassification.from_pretrained(
-      SPEAKER_MODEL,
-      { device: "wasm", dtype: "fp32", progress_callback }
-    );
-
-    models = { transcriber, processor, speakerModel };
-    self.postMessage({ type: "ready" });
-    processAvailable();
-  })();
-  return loading;
-}
-
-function appendAudio(chunk) {
-  if (!(chunk instanceof Float32Array) || chunk.length === 0) return;
-  audioBlocks.push(chunk);
-  bufferedSamples += chunk.length;
-  processAvailable();
-}
-
-function peekAudio(length) {
-  const result = new Float32Array(length);
-  let written = 0;
-  for (const block of audioBlocks) {
-    const take = Math.min(block.length, length - written);
-    result.set(block.subarray(0, take), written);
-    written += take;
-    if (written === length) break;
-  }
-  return result;
-}
-
-function discardAudio(length) {
-  let remaining = length;
-  while (remaining > 0 && audioBlocks.length > 0) {
-    const first = audioBlocks[0];
-    if (first.length <= remaining) {
-      remaining -= first.length;
-      audioBlocks.shift();
-    } else {
-      audioBlocks[0] = first.subarray(remaining);
-      remaining = 0;
+    loadedLanguage = locale;
+    if (requestId === latestLoadRequestId) {
+      self.postMessage({ type: "ready", language: locale, requestId });
     }
-  }
-  const discarded = length - remaining;
-  bufferedSamples -= discarded;
-  offsetSamples += discarded;
+  });
+  loadQueue = operation.catch(() => undefined);
+  return operation;
 }
 
-function getSpeakerName(id) {
-  if (!speakerNames.has(id)) {
-    speakerNames.set(id, `Speaker ${nextSpeakerNumber}`);
-    nextSpeakerNumber += 1;
-  }
-  return speakerNames.get(id);
+function startStream() {
+  if (!transcriber || started) return;
+  stream = transcriber.createStream();
+  stream.addListener({
+    onLineStarted: (event) => sendLine(event.line),
+    onLineTextChanged: (event) => sendLine(event.line),
+    onLineUpdated: (event) => sendLine(event.line),
+    onLineSpeakersChanged: (event) => sendLine(event.line),
+    onLineCompleted: (event) => sendLine(event.line),
+    onError: (event) => self.postMessage({
+      type: "error",
+      message: `Streaming transcription failed: ${event.error.message}`
+    })
+  });
+  stream.start();
+  started = true;
 }
 
-function buildSpeakerSegments(rawSegments) {
-  return rawSegments.map((segment) => ({
-    start: segment.start,
-    end: segment.end,
-    name: getSpeakerName(models.speakerModel.config.id2label[segment.id] || segment.id)
-  }));
-}
-
-function formatTranscriptChunks(chunks, speakerSegments, startSeconds, boundarySeconds, finalChunk) {
-  const words = [];
-  for (const chunk of chunks || []) {
-    if (!Array.isArray(chunk.timestamp) || chunk.timestamp[0] == null || chunk.timestamp[1] == null) {
-      continue;
-    }
-    const start = startSeconds + chunk.timestamp[0];
-    const end = startSeconds + chunk.timestamp[1];
-    const midpoint = (start + end) / 2;
-    if (midpoint < emittedThrough - 0.05 || (!finalChunk && midpoint >= boundarySeconds)) continue;
-
-    const localMidpoint = midpoint - startSeconds;
-    const activeSpeakers = speakerSegments
-      .filter((segment) => localMidpoint >= segment.start && localMidpoint <= segment.end)
-      .map((segment) => segment.name);
-    const uniqueSpeakers = [...new Set(activeSpeakers)];
-    words.push({
-      speaker: uniqueSpeakers.length ? uniqueSpeakers.join(" + ") : "Speaker unknown",
-      text: chunk.text.trim(),
-      start,
-      end
-    });
-  }
-
-  const grouped = [];
-  for (const word of words) {
-    const previous = grouped[grouped.length - 1];
-    if (previous && previous.speaker === word.speaker) {
-      previous.text = `${previous.text} ${word.text}`.trim();
-      previous.end = word.end;
-    } else {
-      grouped.push({ ...word });
-    }
-  }
-  return grouped;
-}
-
-function finishStream() {
-  started = false;
-  stopping = false;
-  audioBlocks = [];
-  bufferedSamples = 0;
-  offsetSamples = 0;
-  emittedThrough = 0;
-  speakerNames = new Map();
-  nextSpeakerNumber = 1;
-  self.postMessage({ type: "stopped" });
-}
-
-async function processAvailable() {
-  if (!started || processing || !models) return;
-  if (!stopping && bufferedSamples < WINDOW_SAMPLES) return;
-  if (stopping && bufferedSamples < MIN_FINAL_SAMPLES) {
-    finishStream();
+function stopStream() {
+  if (!stream) {
+    started = false;
     return;
   }
-
-  processing = true;
-  const sampleCount = Math.min(bufferedSamples, WINDOW_SAMPLES);
-  const audio = peekAudio(sampleCount);
-  const consumeCount = sampleCount < WINDOW_SAMPLES
-    ? sampleCount
-    : WINDOW_SAMPLES - OVERLAP_SAMPLES;
-  const startSeconds = offsetSamples / SAMPLE_RATE;
-  const consumeBoundarySeconds = startSeconds + consumeCount / SAMPLE_RATE;
-  const firstWindow = emittedThrough === 0;
-  const boundarySeconds = firstWindow
-    ? startSeconds + sampleCount / SAMPLE_RATE
-    : consumeBoundarySeconds;
-  const finalChunk = stopping && sampleCount < WINDOW_SAMPLES;
-
-  self.postMessage({ type: "processing", message: "Transcribing live audio…" });
+  const activeStream = stream;
+  stream = undefined;
+  started = false;
   try {
-    const inputs = await models.processor(audio);
-    const [transcription, diarization] = await Promise.all([
-      models.transcriber(audio, {
-        language,
-        task: "transcribe",
-        return_timestamps: "word"
-      }),
-      models.speakerModel(inputs)
-    ]);
-    const rawSpeakerSegments = models.processor
-      .post_process_speaker_diarization(diarization.logits, audio.length)[0];
-    const speakerSegments = buildSpeakerSegments(rawSpeakerSegments);
-    const segments = formatTranscriptChunks(
-      transcription.chunks,
-      speakerSegments,
-      startSeconds,
-      boundarySeconds,
-      finalChunk
-    );
-
-    if (segments.length > 0) {
-      self.postMessage({ type: "transcript", segments });
-    }
-    emittedThrough = boundarySeconds;
-  } catch (error) {
-    self.postMessage({ type: "error", message: `Live transcription failed: ${error.message}` });
+    activeStream.stop();
   } finally {
-    discardAudio(consumeCount);
-    processing = false;
-    if (stopping && bufferedSamples < MIN_FINAL_SAMPLES) {
-      finishStream();
-    } else {
-      processAvailable();
-    }
+    activeStream.close();
   }
 }
 
-self.addEventListener("message", (event) => {
+self.addEventListener("message", async (event) => {
   const { type, data } = event.data;
-  if (type === "load") {
-    loadModels().catch((error) => {
-      self.postMessage({ type: "error", message: `Could not load transcription models: ${error.message}` });
+  try {
+    if (type === "load") {
+      latestLoadRequestId = data.requestId;
+      await loadModel(data.language, data.requestId);
+    } else if (type === "start") {
+      startStream();
+    } else if (type === "audio" && started) {
+      stream.addAudio(data, 16000);
+      stream.transcribe();
+    } else if (type === "stop" && started) {
+      stopStream();
+      self.postMessage({ type: "stopped" });
+    }
+  } catch (error) {
+    if (type !== "load") {
+      try {
+        stopStream();
+      } catch {
+        stream = undefined;
+        started = false;
+      }
+    }
+    self.postMessage({
+      type: "error",
+      requestId: type === "load" ? data.requestId : undefined,
+      message: `Could not ${type === "load" ? "load the streaming model" : "transcribe audio"}: ${error.message}`
     });
-  } else if (type === "start") {
-    audioBlocks = [];
-    bufferedSamples = 0;
-    offsetSamples = 0;
-    emittedThrough = 0;
-    speakerNames = new Map();
-    nextSpeakerNumber = 1;
-    language = data.language || "english";
-    stopping = false;
-    started = true;
-    processAvailable();
-  } else if (type === "audio") {
-    appendAudio(data);
-  } else if (type === "stop") {
-    stopping = true;
-    processAvailable();
   }
 });

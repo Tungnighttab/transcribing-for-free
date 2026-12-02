@@ -289,13 +289,13 @@
             <option value="en-US">English (US)</option>
             <option value="en-GB">English (UK)</option>
             <option value="es-ES">Spanish</option>
-            <option value="fr-FR">French</option>
             <option value="de-DE">German</option>
-            <option value="it-IT">Italian</option>
             <option value="ja-JP">Japanese</option>
-            <option value="ko-KR">Korean</option>
-            <option value="pt-BR">Portuguese (Brazil)</option>
             <option value="zh-CN">Chinese (Mandarin)</option>
+            <option value="fr-FR" disabled>French — no streaming model yet</option>
+            <option value="it-IT" disabled>Italian — no streaming model yet</option>
+            <option value="ko-KR" disabled>Korean — no streaming model yet</option>
+            <option value="pt-BR" disabled>Portuguese — no streaming model yet</option>
           </select>
         </label>
       </div>
@@ -324,7 +324,7 @@
         <button class="text-button" id="downloadButton" type="button">Download .txt</button>
       </div>
     </section>
-    <p class="note">The first use downloads Whisper Base and a speaker-detection model from Hugging Face. Wait until the models finish loading before recording. Audio is processed in this browser and is not sent to a transcription server. Speaker labels are estimates; overlapping voices may be mixed or missed rather than separated.</p>
+    <p class="note">The first use downloads an on-device streaming model and speaker-detection data from Moonshine. Live transcription requires a browser that supports service workers and cross-origin isolation; the page may reload once to enable it. Audio is processed in this browser and is not sent to a transcription server. Live streaming is available for English, Spanish, German, Japanese, and Mandarin. Speaker labels are estimates and do not separate overlapping voices.</p>
   </main>
 
   <script type="module">
@@ -339,25 +339,16 @@
     const volumeFill = document.getElementById("volumeFill");
     const volumeReadout = document.getElementById("volumeReadout");
     const meterLabelText = document.getElementById("meterLabelText");
-    const whisperLanguages = {
-      "en-US": "english",
-      "en-GB": "english",
-      "es-ES": "spanish",
-      "fr-FR": "french",
-      "de-DE": "german",
-      "it-IT": "italian",
-      "ja-JP": "japanese",
-      "ko-KR": "korean",
-      "pt-BR": "portuguese",
-      "zh-CN": "chinese"
-    };
+    const streamingLanguages = new Set(["en-US", "en-GB", "es-ES", "de-DE", "ja-JP", "zh-CN"]);
     let mediaStream;
     let recording = false;
     let starting = false;
     let transcribing = false;
     let transcriptionWorker;
     let modelsReady = false;
+    let loadedLanguage;
     let modelLoadFailed = false;
+    let modelRequestId = 0;
     let meterContext;
     let meterSource;
     let meterAnalyser;
@@ -365,6 +356,8 @@
     let monitorGain;
     let meterFrame;
     let resamplePosition = 0;
+    let sessionBaseText = "";
+    let sessionLines = new Map();
     const TARGET_SAMPLE_RATE = 16000;
 
     function updateWordCount() {
@@ -375,6 +368,54 @@
     function setStatus(message, state = "") {
       statusText.textContent = message;
       status.className = `status-row ${state}`.trim();
+    }
+
+    function utf8OffsetToIndex(text, offset) {
+      const encoder = new TextEncoder();
+      let byteOffset = 0;
+      let stringIndex = 0;
+      for (const character of text) {
+        if (byteOffset >= offset) return stringIndex;
+        byteOffset += encoder.encode(character).length;
+        stringIndex += character.length;
+      }
+      return stringIndex;
+    }
+
+    function formatLine(line) {
+      const text = line.text.trim();
+      if (!text) return "";
+      const spans = [...line.speakerSpans]
+        .sort((left, right) => left.startChar - right.startChar);
+      if (!spans.length) return `Speaker unknown: ${text}`;
+
+      const chunks = [];
+      let cursor = 0;
+      for (const span of spans) {
+        const start = Math.max(cursor, utf8OffsetToIndex(line.text, span.startChar));
+        const end = Math.max(start, utf8OffsetToIndex(line.text, span.endChar));
+        if (start > cursor) {
+          chunks.push(`Speaker unknown: ${line.text.slice(cursor, start).trim()}`);
+        }
+        const segment = line.text.slice(start, end).trim();
+        if (segment) chunks.push(`Speaker ${span.speakerIndex + 1}: ${segment}`);
+        cursor = end;
+      }
+      if (cursor < line.text.length) {
+        chunks.push(`Speaker unknown: ${line.text.slice(cursor).trim()}`);
+      }
+      return chunks.filter(Boolean).join("\n");
+    }
+
+    function renderSessionTranscript() {
+      const sessionText = [...sessionLines.values()]
+        .sort((left, right) => left.startTime - right.startTime)
+        .map(formatLine)
+        .filter(Boolean)
+        .join("\n");
+      const prefix = sessionBaseText ? `${sessionBaseText}\n` : "";
+      transcript.value = `${prefix}${sessionText}`;
+      updateWordCount();
     }
 
     function resampleInput(input, sourceRate) {
@@ -397,30 +438,30 @@
       const data = event.data;
       if (data.type === "status") {
         setStatus(data.message, "loading");
-      } else if (data.type === "processing") {
-        setStatus(data.message, recording ? "active" : "");
       } else if (data.type === "ready") {
-        modelsReady = true;
+        if (data.requestId !== modelRequestId) return;
+        loadedLanguage = data.language;
+        modelsReady = loadedLanguage === language.value;
         modelLoadFailed = false;
         updateControls();
-        setStatus(recording ? "Listening… partial transcript updates as you speak." : "Models ready—start recording.");
-      } else if (data.type === "transcript") {
-        const text = data.segments
-          .map((segment) => `${segment.speaker}: ${segment.text}`)
-          .join("\n");
-        if (text) {
-          transcript.value = transcript.value.trim()
-            ? `${transcript.value.trim()}\n${text}`
-            : text;
-          updateWordCount();
-          setStatus(recording ? "Listening… live transcript updated." : "Transcribing final audio…", recording ? "active" : "");
-        }
+        if (modelsReady) setStatus("Streaming model ready—start recording.");
+      } else if (data.type === "line") {
+        sessionLines.set(data.line.id, data.line);
+        renderSessionTranscript();
+        setStatus(recording ? "Listening… live transcript updates as you speak." : "Finishing the last speech segment…", recording ? "active" : "");
       } else if (data.type === "stopped") {
         transcribing = false;
         updateControls();
-        setStatus("Live transcription complete");
+        setStatus("Live transcription complete.");
       } else if (data.type === "error") {
+        if (data.requestId !== undefined && data.requestId !== modelRequestId) return;
         if (!modelsReady) modelLoadFailed = true;
+        if (recording) {
+          recording = false;
+          stopVolumeMeter();
+          if (mediaStream) mediaStream.getTracks().forEach((track) => track.stop());
+          mediaStream = null;
+        }
         transcribing = false;
         updateControls();
         setStatus(data.message, "error");
@@ -440,7 +481,11 @@
         updateControls();
         setStatus(`Transcription worker failed: ${event.message}`, "error");
       });
-      transcriptionWorker.postMessage({ type: "load" });
+      modelRequestId += 1;
+      transcriptionWorker.postMessage({
+        type: "load",
+        data: { language: language.value, requestId: modelRequestId }
+      });
       return transcriptionWorker;
     }
 
@@ -538,18 +583,40 @@
       buttonLabel.textContent = recording
         ? "Stop recording"
         : modelLoadFailed
-          ? "Models failed to load"
+          ? "Streaming model failed to load"
           : modelsReady
             ? "Start recording"
-            : "Loading models…";
-      recordButton.disabled = starting || transcribing || (!recording && !modelsReady);
+            : "Loading streaming model…";
+      recordButton.disabled = starting || transcribing
+        || (!recording && (!modelsReady || loadedLanguage !== language.value));
       language.disabled = starting || recording || transcribing;
+      transcript.readOnly = recording || transcribing;
     }
+
+    language.addEventListener("change", () => {
+      if (!streamingLanguages.has(language.value)) {
+        setStatus("This language does not have a supported live streaming model yet.", "error");
+        return;
+      }
+      modelsReady = false;
+      modelLoadFailed = false;
+      updateControls();
+      setStatus("Loading the selected streaming model…", "loading");
+      modelRequestId += 1;
+      getTranscriptionWorker().postMessage({
+        type: "load",
+        data: { language: language.value, requestId: modelRequestId }
+      });
+    });
 
     async function startRecording() {
       if (starting || recording || transcribing) return;
+      if (!streamingLanguages.has(language.value)) {
+        setStatus("This language does not have a supported live streaming model yet.", "error");
+        return;
+      }
       if (!modelsReady) {
-        setStatus("Wait for the local transcription models to finish loading.", "loading");
+        setStatus("Wait for the local streaming model to finish loading.", "loading");
         return;
       }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -561,13 +628,13 @@
       updateControls();
       try {
         mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        getTranscriptionWorker().postMessage({
-          type: "start",
-          data: { language: whisperLanguages[language.value] }
-        });
+        sessionBaseText = transcript.value.trimEnd();
+        sessionLines = new Map();
+        getTranscriptionWorker().postMessage({ type: "start" });
         resamplePosition = 0;
         recording = true;
-        setStatus("Recording… partial text appears while you speak.", "active");
+        updateControls();
+        setStatus("Recording… live text appears as you speak.", "active");
         await startVolumeMeter(mediaStream);
       } catch (error) {
         stopVolumeMeter();
@@ -586,7 +653,7 @@
       if (!recording) return;
       recording = false;
       transcribing = true;
-      setStatus("Finishing the current speech segment…");
+      setStatus("Finishing the current speech segment…", "active");
       updateControls();
       stopVolumeMeter();
       if (mediaStream) mediaStream.getTracks().forEach((track) => track.stop());
@@ -602,6 +669,8 @@
     transcript.addEventListener("input", updateWordCount);
 
     document.getElementById("clearButton").addEventListener("click", () => {
+      sessionBaseText = "";
+      sessionLines.clear();
       transcript.value = "";
       updateWordCount();
       setStatus("Transcript cleared");
@@ -637,13 +706,27 @@
 
     updateControls();
     updateWordCount();
-    setStatus("Loading local transcription models before recording…", "loading");
+    setStatus("Checking browser support for live transcription…", "loading");
     try {
-      getTranscriptionWorker();
+      if (!window.crossOriginIsolated) {
+        if (!("serviceWorker" in navigator)) {
+          throw new Error("This browser cannot enable the cross-origin isolation required for on-device streaming.");
+        }
+        await navigator.serviceWorker.register("./coi-serviceworker.js", { scope: "./" });
+        await navigator.serviceWorker.ready;
+        if (!navigator.serviceWorker.controller) {
+          setStatus("Enabling secure audio support; reloading this page…", "loading");
+          window.location.reload();
+        } else {
+          throw new Error("Cross-origin isolation could not be enabled. Try a current browser over HTTPS.");
+        }
+      } else {
+        getTranscriptionWorker();
+      }
     } catch (error) {
       modelLoadFailed = true;
       updateControls();
-      setStatus(`Could not load transcription models: ${error.message}`, "error");
+      setStatus(`Could not enable live transcription: ${error.message}`, "error");
     }
   </script>
 </body>
