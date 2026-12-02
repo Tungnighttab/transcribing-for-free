@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f7fb">
-  <title>Transcribe â€” Speech to text</title>
+  <title>Transcribe — Speech to text</title>
   <style>
     :root {
       color-scheme: light;
@@ -224,7 +224,7 @@
 </head>
 <body>
   <main class="app">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">âœ³</span> ClearType</div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span> ClearType</div>
     <h1>Speech, meet text.</h1>
     <p class="intro">Transcribe your thoughts in real time. Press the microphone and start speaking.</p>
 
@@ -294,7 +294,7 @@
       listening = value;
       recordButton.classList.toggle("recording", value);
       buttonLabel.textContent = value ? "Stop transcribing" : "Start transcribing";
-      setStatus(value ? "Listeningâ€¦ speak clearly into your microphone" : "Ready when you are", value ? "active" : "");
+      setStatus(value ? "Listening… speak clearly into your microphone" : "Ready when you are", value ? "active" : "");
     }
 
     async function startRecognition() {
@@ -325,7 +325,7 @@
           });
 
           if (availability === "downloadable" || availability === "downloading") {
-            setStatus("Preparing the offline speech modelâ€¦ this may take a moment.");
+            setStatus("Preparing the offline speech model… this may take a moment.");
             const installed = await SpeechRecognition.install({
               langs: [language.value],
               quality: "dictation"
@@ -340,7 +340,7 @@
 
           if (availability !== "available") {
             recognition.processLocally = false;
-            setStatus("Offline recognition is unavailable for this language; using the browserâ€™s online speech service.");
+            setStatus("Offline recognition is unavailable for this language; using the browser’s online speech service.");
           }
         }
 
@@ -366,7 +366,7 @@
             "not-allowed": "Microphone access was denied. Allow microphone access and try again.",
             "no-speech": "No speech detected. Try speaking a little louder.",
             "audio-capture": "No microphone was found. Connect a microphone and try again.",
-            "network": "The browserâ€™s online speech service could not connect. Check your connection, or use Chrome or Edge 139+ for on-device transcription."
+            "network": "The browser’s online speech service could not connect. Check your connection, or use Chrome or Edge 139+ for on-device transcription."
           };
           recognitionError = messages[event.error] || `Transcription error: ${event.error}.`;
           setStatus(recognitionError, "error");
